@@ -1,7 +1,30 @@
 #include "solver_service.h"
 #include <sstream>
+#include <iomanip>
 
 namespace ai_browser {
+
+static std::string EscapeJsToken(const std::string& input) {
+    std::ostringstream ss;
+    for (char c : input) {
+        switch (c) {
+            case '"': ss << "\\\""; break;
+            case '\\': ss << "\\\\"; break;
+            case '\b': ss << "\\b"; break;
+            case '\f': ss << "\\f"; break;
+            case '\n': ss << "\\n"; break;
+            case '\r': ss << "\\r"; break;
+            case '\t': ss << "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    ss << "\\u" << std::hex << std::setw(4) << std::setfill('0') << static_cast<int>(static_cast<unsigned char>(c));
+                } else {
+                    ss << c;
+                }
+        }
+    }
+    return ss.str();
+}
 
 CaptchaSolverService::CaptchaSolverService() = default;
 CaptchaSolverService::~CaptchaSolverService() = default;
@@ -36,9 +59,10 @@ bool CaptchaSolverService::VerifyBehavioralPass(const CaptchaDetectionResult& ch
 
 std::string CaptchaSolverService::GenerateTokenInjectionScript(const CaptchaDetectionResult& challenge,
                                                               const std::string& token) const {
+    const std::string safe_token = EscapeJsToken(token);
     std::ostringstream ss;
     ss << R"JS((function() {
-    const token = ')JS" << token << R"JS(';
+    const token = ")JS" << safe_token << R"JS(";
     // 1. Google reCAPTCHA injection
     const recaptchaResp = document.getElementById('g-recaptcha-response') || document.querySelector('[name="g-recaptcha-response"]');
     if (recaptchaResp) {

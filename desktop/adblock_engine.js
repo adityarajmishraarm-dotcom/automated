@@ -142,7 +142,7 @@ class BraveAdblockEngine {
             // JioHotstar / JioCinema / Hotstar Ad Infrastructure
             'hotstarads.com', 'ads.hotstar.com', 'ad.hotstar.com', 'jioads.akamaized.net',
             'jioads.com', 'ads.jio.com', 'adtech.advertising.com', 'adtech.de',
-            'bifrost-api.hotstar.com', 'hesads.akamaized.net', 'gam.hotstar.com',
+            'bifrost-api.hotstar.com', 'hesads.akamaized.net', 'gam.hotstar.com', 'videoads.hotstar.com',
             // Spotify Audio & Video Ad Delivery Networks
             'spclient.wg.spotify.com'
         ];
@@ -192,6 +192,7 @@ class BraveAdblockEngine {
             { pattern: 'ads.jio.com', type: 'all', category: 'ad' },
             { pattern: '/v2/ads', type: 'all', category: 'ad' },
             { pattern: '/v1/ads', type: 'all', category: 'ad' },
+            { pattern: '/videos/ads/', type: 'all', category: 'ad' },
             { pattern: '/vast/', type: 'all', category: 'ad' },
             { pattern: '/vmap/', type: 'all', category: 'ad' },
             // Spotify commercial break & ad tracking
@@ -256,14 +257,6 @@ class BraveAdblockEngine {
             '/api/stats/watchtime',
             'play.google.com/log',
             'play.google.com',
-            '.mp4',
-            '.m3u8',
-            '.mpd',
-            '.ts',
-            '.m4s',
-            '.webm',
-            '.aac',
-            '.m4a',
             'spotifycdn.com',
             'audio-ak-spotify-com',
             'ad_status.js'
@@ -271,35 +264,8 @@ class BraveAdblockEngine {
 
         // Cosmetic element selectors (Brave Shields cosmetic filtering across all sites)
         const selectors = [
-            // Video ad overlay & slot components (without collapsing player shell)
-            'ytd-ad-slot-renderer',
-            'ytd-banner-promo-renderer',
-            'ytd-statement-banner-renderer',
-            'ytd-in-feed-ad-layout-renderer',
-            '.ytp-ad-player-overlay',
-            '.ytp-ad-player-overlay-flyout-cta',
-            '.ytp-ad-action-interstitial',
-            '.ytp-ad-overlay-container',
-            '.ytp-ad-message-container',
-            '.ytp-ad-progress-list',
-            '#masthead-ad',
-            '#player-ads',
-            '.ytd-mealbar-promo-renderer',
-            'ytd-promoted-video-renderer',
-            'ytd-promoted-sparkles-web-renderer',
-            'ytd-player-legacy-desktop-watch-ads-renderer',
-            'ytd-action-companion-ad-renderer',
-            'ytd-display-ad-renderer',
-            'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
-            '#panels:has(#offer-module)',
-            'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
-            // Anti-adblock warning overlays
-            'ytd-enforcement-message-view-model',
-            'tp-yt-paper-dialog:has(#feedback)',
             // Universal Streaming Site Ad Overlays (hudcloud, JWPlayer, Video.js, etc.)
             '.jw-ad-container',
-            '.jw-flag-ads',
-            '.vjs-ad-playing',
             '.vjs-ad-overlay',
             '.vjs-ad-control-bar',
             '.video-ad-overlay',
@@ -432,7 +398,8 @@ class BraveAdblockEngine {
 
         // 3. Pattern rules
         for (const item of this.blockedPatterns) {
-            if (lowerUrl.includes(item.pattern.toLowerCase())) {
+            if ((item.type === 'all' || item.type === resourceType) &&
+                lowerUrl.includes(item.pattern.toLowerCase())) {
                 return {
                     block: true,
                     rule: item.pattern,
@@ -522,7 +489,9 @@ class BraveAdblockEngine {
             } catch (e) { }
         }
         if (selectors.size === 0) return '';
-        return `${Array.from(selectors).join(', ')} { display: none !important; opacity: 0 !important; pointer-events: none !important; height: 0 !important; width: 0 !important; }\n`;
+        return `${Array.from(selectors).join(', ')} { display: none !important; opacity: 0 !important; pointer-events: none !important; height: 0 !important; width: 0 !important; }
+            .video-js.vjs-ad-playing video,
+            .jwplayer.jw-flag-ads video { visibility: hidden !important; }`;
     }
 
     getCosmeticStyles() {
@@ -572,34 +541,14 @@ class BraveAdblockEngine {
      * Universal in-page scriptlet:
      * 1. Neutralizes malicious window.open popup/popunder spawns and transparent click-hijack layers.
      * 2. Removes fake security/VPN alerts and floating sticky banners across all streaming & download sites.
-     * 3. Intercepts YouTube InnerTube API and auto-skips HTML5 video ads without touching the main media stream.
+     * 3. Invokes standard ad skip buttons where available.
      */
     getUniversalScriptlet() {
         return `
 (function() {
-    const _agHost = (window.location && window.location.hostname || '').toLowerCase();
-    const _isYtHost = _agHost === 'www.youtube.com' || _agHost === 'm.youtube.com' || _agHost.endsWith('.youtube.com');
-    if (_isYtHost && window.__brave_universal_preload_active && !window.__ag_alloff) {
-        window.__ag_engine_scriptlet_skipped_for_preload_count = (window.__ag_engine_scriptlet_skipped_for_preload_count || 0) + 1;
-        return;
-    }
+    if (window.__brave_universal_preload_active) return;
     if (window.__brave_universal_adblock_active) return;
     window.__brave_universal_adblock_active = true;
-
-    // 1. Defuse YouTube Anti-Adblock Experiment Flags (uBlock Origin Standard)
-    try {
-        function defuseAbFlags(flags) {
-            if (!flags || typeof flags !== 'object') return;
-            try {
-                flags.web_enable_ab_rsp_cl = false;
-                flags.ab_pl_man = false;
-                flags.all_web_network_machine_raw_request = false;
-            } catch(e) {}
-        }
-        if (window.ytcfg && window.ytcfg.data_ && window.ytcfg.data_.EXPERIMENT_FLAGS) {
-            defuseAbFlags(window.ytcfg.data_.EXPERIMENT_FLAGS);
-        }
-    } catch(e) {}
 
     // 2. Capturing-phase link click sanitizer (neutralizes gambling/scam link traps without prototype tampering)
     document.addEventListener('click', function(e) {
@@ -669,145 +618,6 @@ class BraveAdblockEngine {
         }
     } catch(e) {}
 
-    // 3. Universal Ad Payload Neutralizer (uBlock Origin / Brave standard JSON pruning)
-    try {
-        function cleanAdPayload(data) {
-            if (!data || typeof data !== 'object') return data;
-            try {
-                delete data.adPlacements;
-                delete data.playerAds;
-                delete data.adSlots;
-                delete data.adSlot;
-                delete data.ads;
-                delete data.adBreaks;
-                delete data.adBreakHeartbeatParams;
-                delete data.adBreakHeartbeatRenderer;
-                delete data.adLayoutLoggingData;
-                delete data.adPlacementConfig;
-                if (data.playerConfig && typeof data.playerConfig === 'object') {
-                    delete data.playerConfig.adPlacementConfig;
-                    delete data.playerConfig.daiConfig;
-                }
-                if (data.playerResponse && typeof data.playerResponse === 'object') {
-                    cleanAdPayload(data.playerResponse);
-                }
-                if (data.videoDetails && typeof data.videoDetails === 'object') {
-                    delete data.videoDetails.adPlacements;
-                    delete data.videoDetails.ad;
-                }
-            } catch(e) {}
-            return data;
-        }
-
-        // Neutralize YouTube internal 'ad' module registration & 'ad-created' state
-        class DummyAdModule {
-            constructor(player) {
-                this.player = player;
-                this.created = false;
-            }
-            create() { this.created = false; }
-            load() {}
-            unload() {}
-            destroy() { this.created = false; }
-            X() {}
-            ZI() { return false; }
-            getAdState() { return -1; }
-            getOptions() { return []; }
-            wK() { return null; }
-        }
-
-        let _yt_player = window._yt_player;
-        function hookPlayerModuleRegistry(ytPlayerObj) {
-            if (!ytPlayerObj || typeof ytPlayerObj !== 'object') return ytPlayerObj;
-            if (ytPlayerObj.__jg_ad_intercepted) return ytPlayerObj;
-            ytPlayerObj.__jg_ad_intercepted = true;
-            let _jG = ytPlayerObj.jG;
-            Object.defineProperty(ytPlayerObj, 'jG', {
-                get() { return _jG; },
-                set(fn) {
-                    _jG = function(name, factory) {
-                        if (name === 'ad') {
-                            return fn.call(this, name, DummyAdModule);
-                        }
-                        return fn.call(this, name, factory);
-                    };
-                },
-                configurable: true,
-                enumerable: true
-            });
-            if (typeof _jG === 'function') {
-                const orig = _jG;
-                _jG = function(name, factory) {
-                    if (name === 'ad') {
-                        return orig.call(this, name, DummyAdModule);
-                    }
-                    return orig.call(this, name, factory);
-                };
-                try { orig('ad', DummyAdModule); } catch(e) {}
-            }
-            return ytPlayerObj;
-        }
-        try {
-            Object.defineProperty(window, '_yt_player', {
-                get() { return _yt_player; },
-                set(val) {
-                    _yt_player = hookPlayerModuleRegistry(val);
-                },
-                configurable: true,
-                enumerable: true
-            });
-            if (_yt_player) _yt_player = hookPlayerModuleRegistry(_yt_player);
-        } catch(e) {}
-
-        // Prevent YouTube player from ever entering 'ad-created' class state
-        try {
-            const nativeDomTokenAdd = DOMTokenList.prototype.add;
-            DOMTokenList.prototype.add = function(...tokens) {
-                const filtered = tokens.filter(t => t !== 'ad-created');
-                if (filtered.length > 0) return nativeDomTokenAdd.apply(this, filtered);
-            };
-        } catch(e) {}
-
-        // Sanitize window.ytInitialPlayerResponse
-        let _ytInitialPlayerResponse;
-        if (!window.__yt_ad_sanitizer_installed) {
-            window.__yt_ad_sanitizer_installed = true;
-            try {
-                Object.defineProperty(window, 'ytInitialPlayerResponse', {
-                    get() { return _ytInitialPlayerResponse; },
-                    set(val) { _ytInitialPlayerResponse = cleanAdPayload(val); },
-                    configurable: true,
-                    enumerable: true
-                });
-            } catch(e) {}
-        }
-        if (window.ytInitialPlayerResponse) {
-            cleanAdPayload(window.ytInitialPlayerResponse);
-        }
-
-        // Sanitize ytplayer config
-        if (window.ytplayer && window.ytplayer.config && window.ytplayer.config.args) {
-            try {
-                if (window.ytplayer.config.args.raw_player_response) {
-                    try {
-                        const parsed = typeof window.ytplayer.config.args.raw_player_response === 'string'
-                            ? JSON.parse(window.ytplayer.config.args.raw_player_response)
-                            : window.ytplayer.config.args.raw_player_response;
-                        cleanAdPayload(parsed);
-                        window.ytplayer.config.args.raw_player_response = typeof window.ytplayer.config.args.raw_player_response === 'string'
-                            ? JSON.stringify(parsed)
-                            : parsed;
-                    } catch(e) {}
-                }
-                delete window.ytplayer.config.args.ad_device;
-                delete window.ytplayer.config.args.ad_flags;
-                delete window.ytplayer.config.args.ad_logging_flag;
-                delete window.ytplayer.config.args.ad_preroll;
-                delete window.ytplayer.config.args.ad_tag;
-            } catch(e) {}
-        }
-    } catch(e) {}
-
     // 4. Universal Video Ad & Google IMA Surrogate Shim (Brave-Grade Zero Lag Ad Elimination)
     try {
         window.google = window.google || {};
@@ -855,200 +665,10 @@ class BraveAdblockEngine {
         }
     } catch(e) {}
 
-    // Hook PlayerVars Methods on any player (Prevents playlist and autoplay ad injection)
-    function hookPlayerObject(player) {
-        if (!player || player.__brave_hooks_installed) return;
-        player.__brave_hooks_installed = true;
-
-        const methodsToHook = [
-            'loadVideoByPlayerVars',
-            'cueVideoByPlayerVars',
-            'preloadVideoByPlayerVars',
-            'enqueueVideoByPlayerVars'
-        ];
-
-        methodsToHook.forEach(methodName => {
-            if (typeof player[methodName] === 'function') {
-                const origMethod = player[methodName];
-                player[methodName] = function(vars, ...rest) {
-                    if (vars && typeof vars === 'object') {
-                        if (vars.player_response) {
-                            try {
-                                const parsed = typeof vars.player_response === 'string' ? JSON.parse(vars.player_response) : vars.player_response;
-                                cleanAdPayload(parsed);
-                                vars.player_response = typeof vars.player_response === 'string' ? JSON.stringify(parsed) : parsed;
-                            } catch(e) {}
-                        }
-                        if (vars.raw_player_response) {
-                            try {
-                                const parsed = typeof vars.raw_player_response === 'string' ? JSON.parse(vars.raw_player_response) : vars.raw_player_response;
-                                cleanAdPayload(parsed);
-                                vars.raw_player_response = typeof vars.raw_player_response === 'string' ? JSON.stringify(parsed) : parsed;
-                            } catch(e) {}
-                        }
-                        cleanAdPayload(vars);
-                    }
-                    const ret = origMethod.call(this, vars, ...rest);
-                        setTimeout(() => {
-                            try {
-                                if (typeof player.getPlayerState === 'function') {
-                                    const s = player.getPlayerState();
-                                    if (s === -1 || s === 5) {
-                                        player.playVideo?.();
-                                    }
-                                }
-                            } catch(e) {}
-                        }, 50);
-                        return ret;
-                    };
-                }
-            });
-
-        if (typeof player.getVideoData === 'function') {
-            const origGetVideoData = player.getVideoData;
-            player.getVideoData = function(...args) {
-                const vd = origGetVideoData.apply(this, args);
-                if (vd && typeof vd === 'object') {
-                    vd.JC = false;
-                    vd.r6 = false;
-                    vd.dt = false;
-                    vd.TK = false;
-                    vd.enableServerStitchedDai = false;
-                    if (typeof vd.getPlayerResponse === 'function' && !vd.__brave_gpr_hooked) {
-                        vd.__brave_gpr_hooked = true;
-                        const origVdGpr = vd.getPlayerResponse;
-                        vd.getPlayerResponse = function(...gprArgs) {
-                            const pr = origVdGpr.apply(this, gprArgs);
-                            if (pr && typeof pr === 'object') cleanAdPayload(pr);
-                            return pr;
-                        };
-                    }
-                    if (vd.playerResponse && typeof vd.playerResponse === 'object') {
-                        cleanAdPayload(vd.playerResponse);
-                    }
-                }
-                return vd;
-            };
-        }
-
-        if (typeof player.getPlayerResponse === 'function') {
-            const origGetPlayerResponse = player.getPlayerResponse;
-            player.getPlayerResponse = function(...args) {
-                const resp = origGetPlayerResponse.apply(this, args);
-                if (resp && typeof resp === 'object') {
-                    cleanAdPayload(resp);
-                }
-                return resp;
-            };
-        }
-    }
-
-    // Universal Media Player Ad Neutralizer (YouTube, YT Music, hudcloud, JWPlayer, Video.js, Spotify, Blogs)
     function handleVideoAds() {
         try {
-            const video = document.querySelector('video');
-            const ytPlayer = document.querySelector('#movie_player, .html5-video-player');
-
-            if (ytPlayer) {
-                hookPlayerObject(ytPlayer);
-                if (ytPlayer.classList.contains('ad-created')) {
-                    ytPlayer.classList.remove('ad-created');
-                    try { ytPlayer.cancelPlayback?.(); } catch(e) {}
-                    try { ytPlayer.skipAd?.(); } catch(e) {}
-                }
-            }
-
-            // 1. YouTube & YT Music ad detection
-            const isYtAd = ytPlayer ? (
-                ytPlayer.classList.contains('ad-showing') ||
-                ytPlayer.classList.contains('ad-interrupting') ||
-                (typeof ytPlayer.getAdState === 'function' && ytPlayer.getAdState() > 0)
-            ) : false;
-
-            // 2. Universal streaming player ad detection (hudcloud, JWPlayer, Video.js, etc.)
-            const isUniversalAd = !!(
-                document.querySelector(
-                    '.ad-interrupting, .vjs-ad-playing, .jw-flag-ads, .jw-ad-container, ' +
-                    '[class*="ad-showing"], [class*="ad-playing"], [class*="ad-break"], [data-ad-playing="true"], ' +
-                    '.video-ad-overlay, .ytp-ad-player-overlay'
-                )
-            );
-
-            // 3. Skip Button Detection across all platforms
-            const skipBtn = document.querySelector(
-                '.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
-                '.ytp-ad-skip-button-slot button, .ytp-ad-skip-button-container button, ' +
-                'button.ytp-ad-skip-button-modern, [id^="skip-button:"] button, ' +
-                '.videoAdUiSkipButton, .ytp-ad-overlay-close-button, button[aria-label="Skip ad"], ' +
-                '.jw-skip, .vjs-skip-ad'
-            );
-
-            // Click available skip buttons immediately
-            if (skipBtn) {
-                try { skipBtn.click(); } catch(e) {}
-            }
-
-            const isAdActive = isYtAd || isUniversalAd;
-
-            // SSAI skip: radio/autoplay prism uses in-band server-side ads inside the blob/MSE
-            // stream (no network URL to block, no skip button). If the player is in an active ad
-            // state, jump across the ad boundary via the PLAYER API first (clean state
-            // transition, no raw-buffer clobber); fall back to the media element only when the
-            // API path is unavailable. Content-adjacent state is never touched.
-            if (isYtAd && ytPlayer && video) {
-                if (typeof ytPlayer.skipAd === 'function') {
-                    try { ytPlayer.skipAd(); } catch(e) {}
-                }
-                if (skipBtn) {
-                    try { skipBtn.click(); } catch(e) {}
-                }
-                // Fallback for UNSKIPPABLE in-band ads where the player clamps seeking
-                // (radio/autoplay "guaranteed" ads): fast-forward + mute the ad segment so it
-                // cannot hold the user for 20-30s. Never seeks the content buffer, so it can't
-                // desync. A tight 100ms watcher restores normal play the instant the ad clears.
-                if (!window.__ag_ad_accel) {
-                    window.__ag_ad_accel = true;
-                    try { video.muted = true; } catch(e) {}
-                    try { video.playbackRate = 8; } catch(e) {}
-                    const accel = setInterval(function() {
-                        try {
-                            const mp2 = document.querySelector('#movie_player, .html5-video-player');
-                            const stillAd = !!(mp2 && (mp2.classList.contains('ad-showing') ||
-                                (typeof mp2.getAdState === 'function' && mp2.getAdState() > 0)));
-                            if (!stillAd) {
-                                clearInterval(accel);
-                                window.__ag_ad_accel = false;
-                                const v2 = document.querySelector('video');
-                                if (v2) { try { v2.playbackRate = 1; } catch(e) {} try { v2.muted = false; } catch(e) {} }
-                            }
-                        } catch(e) {
-                            clearInterval(accel);
-                            window.__ag_ad_accel = false;
-                        }
-                    }, 100);
-                    setTimeout(function() { try { clearInterval(accel); } catch(e) {} window.__ag_ad_accel = false; }, 60000);
-                }
-            }
-
-            // Never touch the CONTENT stream state of a healthy player (mute/seek during
-            // playback desyncs Chromium's media pipeline). SSAI auto-skip above is the only
-            // intentional seek, and is scoped strictly to the active ad state.
-            if (video && !window.__ag_ad_accel) {
-                if (video.__was_ad_muted) {
-                    video.muted = false;
-                    video.__was_ad_muted = false;
-                }
-                if (video.playbackRate > 2.0) {
-                    video.playbackRate = 1.0;
-                }
-            }
-
-            // YT Music track forward if ad track is queued
-            const ytMusicBar = document.querySelector('ytmusic-player-bar');
-            if (ytMusicBar && ytMusicBar.hasAttribute('ad-interrupting')) {
-                const nextBtn = document.querySelector('.ytmusic-player-bar [aria-label="Next song"], button.next-button');
-                if (nextBtn) { try { nextBtn.click(); } catch(e) {} }
-            }
+            const skipBtn = document.querySelector('.videoAdUiSkipButton, button[aria-label="Skip ad"], .jw-skip, .vjs-skip-ad');
+            if (skipBtn) skipBtn.click();
 
             // Spotify skip forward button on audio ad
             const spotifyAdWidget = document.querySelector('[data-testid="now-playing-widget"]');
@@ -1075,21 +695,7 @@ class BraveAdblockEngine {
                     el.remove();
                 }
             });
-            const backdrop = document.querySelector('tp-yt-iron-overlay-backdrop, .modal-backdrop');
-            if (backdrop) backdrop.remove();
 
-            // Kickstart video if stuck at 0:00 (due to anti-adblock stall or unstarted state)
-            if (!isAdActive && video && ytPlayer) {
-                const state = typeof ytPlayer.getPlayerState === 'function' ? ytPlayer.getPlayerState() : null;
-                if (state === -1 || state === 5 || (state === 3 && video.currentTime === 0 && video.readyState >= 2)) {
-                    if (typeof ytPlayer.playVideo === 'function') {
-                        try { ytPlayer.playVideo(); } catch(e) {}
-                    }
-                }
-                if (video.paused && video.currentTime === 0 && !document.hidden && video.readyState >= 2) {
-                    video.play().catch(() => {});
-                }
-            }
         } catch(e) {}
     }
 
@@ -1097,66 +703,10 @@ class BraveAdblockEngine {
     document.addEventListener('play', handleVideoAds, true);
     document.addEventListener('playing', handleVideoAds, true);
     document.addEventListener('timeupdate', handleVideoAds, true);
-    window.addEventListener('yt-navigate-finish', () => {
-        const ytPlayer = document.querySelector('#movie_player, .html5-video-player');
-        if (ytPlayer) ytPlayer.__auto_started = false;
-        handleVideoAds();
-    });
-    window.addEventListener('yt-page-data-updated', handleVideoAds);
     window.addEventListener('load', handleVideoAds);
 
     // Watchdog check every 300ms for dynamic midroll ad insertions
     setInterval(handleVideoAds, 300);
-
-    // 6. First-ad forensic watchdog (YouTube only). Populates window.__ag_yt_log /
-    // window.__ag_yt_first_ad so an occasional 2-ad/30s sighting can be captured and
-    // root-caused instead of debated. Both are read over the control API.
-    try {
-        const HN = location.hostname;
-        if (HN === 'www.youtube.com' || HN === 'm.youtube.com' || HN.endsWith('.youtube.com')) {
-            if (!window.__ag_yt_watchdog_installed) {
-                window.__ag_yt_watchdog_installed = true;
-                const T0 = performance.now();
-                const WL = (window.__ag_yt_log = []);
-                const snap = function() {
-                    const mp = document.querySelector('#movie_player') || {};
-                    const v = document.querySelector('video');
-                    let src = '';
-                    if (v && v.currentSrc) { try { src = v.currentSrc.indexOf('blob:') === 0 ? 'BLOB/MSE' : v.currentSrc.slice(0, 44); } catch(e) {} }
-                    let st = null; try { st = mp.getPlayerState ? mp.getPlayerState() : null; } catch(e) {}
-                    let vis = 0;
-                    const aa = document.querySelectorAll('[class*="ytp-ad-"], .ad-showing, .ytp-ad-overlay-container');
-                    for (let z = 0; z < aa.length && z < 30; z++) {
-                        try {
-                            const r = aa[z].getBoundingClientRect();
-                            const cs = getComputedStyle(aa[z]);
-                            if (r.width > 40 && r.height > 20 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.1) vis++;
-                        } catch(e) {}
-                    }
-                    return {
-                        at: Math.round(performance.now() - T0),
-                        t: v ? +v.currentTime.toFixed(2) : 0,
-                        dur: v ? +v.duration.toFixed(1) : 0,
-                        src: src,
-                        state: st,
-                        adShowing: !!document.querySelector('.ad-showing'),
-                        visAdEls: vis
-                    };
-                };
-                const poll = function() {
-                    try {
-                        const s = snap();
-                        WL.push(s);
-                        if (WL.length > 800) WL.splice(0, WL.length - 800);
-                        if ((s.adShowing || s.visAdEls > 0) && !window.__ag_yt_first_ad) window.__ag_yt_first_ad = s;
-                    } catch(e) {}
-                };
-                poll();
-                const iv = setInterval(poll, 500);
-                setTimeout(function() { try { clearInterval(iv); } catch(e) {} }, 150000);
-            }
-        }
-    } catch(e) {}
 
     // 5. Neutralize global ad scripts and satisfy adblock probes on window
     window.google_ad_client = undefined;

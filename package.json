@@ -5,6 +5,7 @@
   "main": "desktop/main.js",
   "scripts": {
     "build:react": "esbuild desktop/src/index.jsx --bundle --outfile=desktop/dist/bundle.js --platform=node --external:electron --loader:.jsx=jsx && node -e \"require('fs').copyFileSync('desktop/guest_preload.js','desktop/dist/guest_preload.js'); require('fs').mkdirSync('desktop/dist/assets',{recursive:true}); require('fs').copyFileSync('desktop/assets/logo.png','desktop/dist/assets/logo.png')\"",
+    "prestart": "install-electron",
     "start": "npm run build:react && electron desktop"
   },
   "keywords": [
@@ -20,7 +21,7 @@
     "react-dom": "^19.3.0"
   },
   "devDependencies": {
-    "electron": "^44.3.0",
+    "electron": "https://codeload.github.com/castlabs/electron-releases/tar.gz/refs/tags/v45.5.0%2Bwvcus",
     "esbuild": "^0.28.2"
   }
 }

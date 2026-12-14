@@ -1,4 +1,5 @@
 @echo off
+set "ELECTRON_RUN_AS_NODE="
 title Antigravity AI-Native Chromium Browser (Native Desktop)
 
 echo =================================================================

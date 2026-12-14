@@ -39216,7 +39216,7 @@ You can inspect this snapshot to visually understand the active webview and brow
       messages,
       max_tokens: 1500
     };
-    if (tools && tools.length > 0 && config.id !== "lmstudio" && config.id !== "ollama") {
+    if (tools && tools.length > 0 && config.id !== "lmstudio" && config.id !== "ollama" && config.id !== "ornith") {
       requestBody.tools = tools;
     }
     let { res, activeConfig } = await fetchOpenAICompatibleWithFailover(config, requestBody, headers);
@@ -39443,7 +39443,7 @@ You can inspect this snapshot to visually understand the active webview and brow
       max_tokens: 2048,
       stream: true
     };
-    if (tools && tools.length > 0 && config.id !== "lmstudio" && config.id !== "ollama") {
+    if (tools && tools.length > 0 && config.id !== "lmstudio" && config.id !== "ollama" && config.id !== "ornith") {
       requestBody.tools = tools;
     }
     let { res, activeConfig } = await fetchOpenAICompatibleWithFailover(config, requestBody, headers, signal);
@@ -39460,7 +39460,8 @@ You can inspect this snapshot to visually understand the active webview and brow
         imageBase64,
         systemPrompt,
         history,
-        tools
+        tools,
+        config
       });
       if (nonStreamRes && nonStreamRes.success) {
         if (nonStreamRes.reasoning && onReasoningChunk) {
@@ -39518,7 +39519,7 @@ You can inspect this snapshot to visually understand the active webview and brow
                 if (tc.function?.name) {
                   if (!toolCallsAccumulator[idx].name) {
                     toolCallsAccumulator[idx].name = tc.function.name;
-                  } else if (!toolCallsAccumulator[idx].name.includes(tc.function.name)) {
+                  } else if (toolCallsAccumulator[idx].name !== tc.function.name && !toolCallsAccumulator[idx].name.endsWith(tc.function.name)) {
                     toolCallsAccumulator[idx].name += tc.function.name;
                   }
                 }
@@ -43247,6 +43248,7 @@ async function extractPageAXTree(webview) {
                     if (tag === 'nav') return 'navigation';
                     if (tag === 'header') return 'banner';
                     if (tag === 'main') return 'main';
+                    if (el.hasAttribute('data-som-id') || el.classList?.contains('btn') || el.classList?.contains('button') || el.onclick || el.getAttribute('role') === 'button') return 'button';
                     return null;
                 }
 
@@ -43254,7 +43256,7 @@ async function extractPageAXTree(webview) {
                 results.push('RootWebArea "' + (document.title || 'Page') + '"');
 
                 const candidateNodes = Array.from(document.querySelectorAll(
-                    'a[href], button, input, textarea, select, [role], h1, h2, h3, h4, [tabindex]:not([tabindex="-1"]), video, audio'
+                    'a[href], button, input, textarea, select, [role], h1, h2, h3, h4, [tabindex]:not([tabindex="-1"]), video, audio, [data-som-id], [onclick], .btn, .button, [class*="btn" i]'
                 )).filter(isVisible);
 
                 for (let i = 0; i < candidateNodes.length && results.length < maxNodes; i++) {
@@ -43295,26 +43297,19 @@ async function executeWebviewClick(webview, targetText, fallbackNavigate) {
     return { success: false, message: "No active webview available to interact." };
   }
   let markIndex = null;
-  const markMatch = cleanTarget.match(/(?:\[?\s*(?:mark|badge|hashtag|number|no\.?)?\s*#?\s*(\d+)\s*\]?|^#?(\d+)$)/i);
+  const markMatch = cleanTarget.match(/^\s*(?:\[\s*(?:mark|badge|no\.?|#)?\s*#?(\d+)\s*\]|(?:mark|badge|no\.?)\s*#?(\d+)|#(\d+)|(\d+))\s*$/i);
   if (markMatch) {
-    markIndex = parseInt(markMatch[1] || markMatch[2], 10);
+    markIndex = parseInt(markMatch[1] || markMatch[2] || markMatch[3] || markMatch[4], 10);
   }
   if (markIndex !== null && !isNaN(markIndex)) {
     try {
       const markCoords = await webview.executeJavaScript(`
                 (function() {
                     const markId = ${markIndex};
-                    let el = document.querySelector('[data-som-id="' + markId + '"]') || document.querySelector('#som-' + markId);
-                    if (!el) {
-                        const candidates = Array.from(document.querySelectorAll('button, a, input, textarea, select, [role="button"], [role="link"]')).filter(e => {
-                            const s = window.getComputedStyle(e);
-                            return s.display !== 'none' && s.visibility !== 'hidden' && e.offsetWidth > 0;
-                        });
-                        if (candidates[markId - 1]) el = candidates[markId - 1];
-                    }
+                    let el = document.querySelector('[data-som-id="' + markId + '"]') || document.querySelector('#som-' + markId) || document.querySelector('[data-som-badge="' + markId + '"]');
                     if (!el) return null;
 
-                    el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+                    el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
                     const origOutline = el.style.outline;
                     el.style.outline = '3px solid #FFE600';
                     setTimeout(() => { try { el.style.outline = origOutline; } catch(_) {} }, 1200);
@@ -43345,12 +43340,6 @@ async function executeWebviewClick(webview, targetText, fallbackNavigate) {
         isInput = markCoords.isInput;
         targetUrl = markCoords.href;
         tag = markCoords.tag;
-      } else if (somMarkCoordinateCache.has(markIndex)) {
-        const cached = somMarkCoordinateCache.get(markIndex);
-        clickX = cached.x;
-        clickY = cached.y;
-        markLabel = cached.text;
-        tag = cached.tag || "element";
       }
       if (clickX !== null && clickY !== null) {
         await executeNativeHardwareClick(webview, clickX, clickY);
@@ -43471,9 +43460,9 @@ async function executeWebviewClick(webview, targetText, fallbackNavigate) {
 
                 // Check for Set-of-Marks mark index (#7, [Mark #7], Mark 7, [7], #7)
                 let markIndex = null;
-                const markMatch = targetRaw.match(/(?:[?s*(?:mark|badge|hashtag|number|no.?)?s*#?s*(d+)s*]?|^#?(d+)$)/i);
+                const markMatch = targetRaw.match(/^s*(?:[s*(?:mark|badge|no.?|#)?s*#?(d+)s*]|(?:mark|badge|no.?)s*#?(d+)|#(d+)|(d+))s*$/i);
                 if (markMatch) {
-                    markIndex = parseInt(markMatch[1] || markMatch[2], 10);
+                    markIndex = parseInt(markMatch[1] || markMatch[2] || markMatch[3] || markMatch[4], 10);
                 }
 
                 const selectors = [
@@ -43526,10 +43515,6 @@ async function executeWebviewClick(webview, targetText, fallbackNavigate) {
                         const clickTarget = somEl.tagName.toLowerCase() === 'svg' ? (somEl.closest('button, a, [role="button"]') || somEl) : somEl;
                         matchedEl = clickTarget;
                         matchType = 'SoM Mark #' + markIndex;
-                    } else if (visibleCandidates.length >= markIndex && markIndex > 0) {
-                        // Resilient Fallback: If badges were not stamped or page mutated, use visual candidate rank
-                        matchedEl = visibleCandidates[markIndex - 1];
-                        matchType = 'Candidate Rank #' + markIndex;
                     } else {
                         return {
                             success: false,
@@ -43733,7 +43718,7 @@ async function executeWebviewClick(webview, targetText, fallbackNavigate) {
                 }
 
                 if (matchedEl) {
-                    matchedEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+                    matchedEl.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
 
                     // Glowing yellow outline
                     const origOutline = matchedEl.style.outline;
@@ -44600,6 +44585,25 @@ async function renderSetOfMarksOverlay(webview, maxMarks = 120) {
     return [];
   }
 }
+async function cleanSetOfMarksOverlay(webview) {
+  somMarkCoordinateCache.clear();
+  if (!webview || typeof webview.executeJavaScript !== "function") return;
+  try {
+    await webview.executeJavaScript(`
+            (function() {
+                const container = document.getElementById('antigravity-som-container');
+                if (container) container.remove();
+                document.querySelectorAll('[data-som-id]').forEach(el => {
+                    const orig = el.getAttribute('data-som-orig-outline');
+                    if (orig !== null) el.style.outline = orig;
+                    el.removeAttribute('data-som-id');
+                    el.removeAttribute('data-som-orig-outline');
+                });
+            })();
+        `);
+  } catch (_) {
+  }
+}
 async function executeWebviewVerifyMedia(webview) {
   if (!webview || typeof webview.executeJavaScript !== "function") {
     return { hasMedia: false, isPlaying: false, message: "Webview is unavailable" };
@@ -44929,6 +44933,32 @@ async function executeToolCallAndVerify(toolCall, context = {}) {
   if (name === "press_key") {
     const key = args.key || "Space";
     const modifiers = args.modifiers || [];
+    if ((key === "Space" || key === "k") && wv && typeof wv.executeJavaScript === "function") {
+      try {
+        const mediaStatus = await wv.executeJavaScript(`
+                    (function() {
+                        const activeEl = document.activeElement;
+                        const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+                        const video = document.querySelector('video');
+                        const audio = document.querySelector('audio');
+                        return {
+                            isInput,
+                            hasMedia: !!(video || audio),
+                            isPlaying: (video && !video.paused) || (audio && !audio.paused)
+                        };
+                    })()
+                `);
+        if (!mediaStatus.isInput && !mediaStatus.hasMedia) {
+          return {
+            success: false,
+            action: "press_key",
+            message: "No active video or audio element found on this page to toggle. To play media, you must first navigate to a video or click a video element from the search results.",
+            verification: "\u26A0\uFE0F [Action Denied: No video player found on active page to receive Space key]"
+          };
+        }
+      } catch (_) {
+      }
+    }
     const keyRes = await executeWebviewKeyPress(wv, key, modifiers);
     if (!keyRes || !keyRes.success) {
       return {
@@ -45416,13 +45446,16 @@ ${(pageData.bodyText || "").substring(0, 800)}...`;
                                     }
                                 }
 
+                                const rClick = clickTarget ? clickTarget.getBoundingClientRect() : null;
                                 matches.push({
                                     tag: tag,
                                     text: displayText,
                                     href: link ? (link.href || '') : (href || null),
                                     isClickable,
                                     mark: markLabel,
-                                    isRevealed: wasRevealed
+                                    isRevealed: wasRevealed,
+                                    rect: rClick ? { top: Math.round(rClick.top), left: Math.round(rClick.left), width: Math.round(rClick.width), height: Math.round(rClick.height) } : null,
+                                    center: rClick ? { x: Math.round(rClick.left + rClick.width / 2), y: Math.round(rClick.top + rClick.height / 2) } : null
                                 });
                             }
                         }
@@ -45437,6 +45470,15 @@ ${(pageData.bodyText || "").substring(0, 800)}...`;
             `);
       const foundMatches = grepRes?.matches || [];
       if (foundMatches.length > 0) {
+        for (const m of foundMatches) {
+          if (m.mark && m.center) {
+            somMarkCoordinateCache.set(m.mark, { x: m.center.x, y: m.center.y, text: m.text, tag: m.tag, rect: m.rect });
+            const idNum = parseInt(m.mark.replace(/\D/g, ""), 10);
+            if (!isNaN(idNum)) {
+              somMarkCoordinateCache.set(idNum, { x: m.center.x, y: m.center.y, text: m.text, tag: m.tag, rect: m.rect });
+            }
+          }
+        }
         const matchSummary = foundMatches.map((m, i) => {
           const markBadge = m.mark ? `[Mark ${m.mark}]` : "";
           const clickTag = m.isClickable ? "(Clickable)" : "";
@@ -45831,7 +45873,7 @@ async function executeAutonomousAgentLoop(promptText, context = {}) {
   let sendChatMessage2 = null;
   try {
     const provMod = await Promise.resolve().then(() => (init_aiProviderService(), aiProviderService_exports));
-    activeConfig = provMod.getActiveProviderConfig();
+    activeConfig = context.activeConfig || provMod.getActiveProviderConfig();
     BROWSER_TOOLS2 = provMod.BROWSER_TOOLS;
     sendChatMessage2 = provMod.streamChatMessage || provMod.sendChatMessage;
   } catch (e) {
@@ -45871,10 +45913,16 @@ async function executeAutonomousAgentLoop(promptText, context = {}) {
     activeToolsForSession = [...BROWSER_TOOLS2 || []];
   }
   let staticPrefix = "";
+  let skillsSummary = "";
   try {
-    const memStatus = await fetch("http://127.0.0.1:4892/api/memory/status").then((r) => r.json()).catch(() => null);
-    if (memStatus && memStatus.anchors) {
-      staticPrefix = `=== AGENT SOUL & SAFETY RULES ===
+    const sessionStart = await fetch("http://127.0.0.1:4892/api/context/session-start").then((r) => r.json()).catch(() => null);
+    if (sessionStart && sessionStart.success) {
+      staticPrefix = sessionStart.staticPrefix || "";
+      skillsSummary = sessionStart.skillsSummary || "";
+    } else {
+      const memStatus = await fetch("http://127.0.0.1:4892/api/memory/status").then((r) => r.json()).catch(() => null);
+      if (memStatus && memStatus.anchors && memStatus.anchors.soul) {
+        staticPrefix = `=== AGENT SOUL & SAFETY RULES ===
 ${(memStatus.anchors.soul || "").trim()}
 
 === USER PROFILE & PREFERENCES ===
@@ -45885,6 +45933,7 @@ ${(memStatus.anchors.memory || "").trim()}
 =====================================
 
 `;
+      }
     }
   } catch (_) {
   }
@@ -45894,12 +45943,18 @@ You directly control this browser to accomplish the user's goal across ANY web a
 OPERATING PRINCIPLES:
 1. THE SINGLE DYNAMIC ACTION RULE: On each turn, carefully analyze the live page observation and plan exactly ONE dynamic action. Never batch blind multi-step sequences.
 2. MAIN AGENT ORCHESTRATION & DELEGATION:
-   - For atomic tasks (navigating, typing, clicking a button, pressing Space to play video), execute directly.
+   - For atomic tasks (navigating, typing, clicking a button, verifying media playback), execute directly.
    - When a task requires focused sub-routines (e.g., filling a multi-field form, managing a background tab, or polling downloads), you autonomously decide to call delegate_subtask(subagent_id, role, goal, tab_id). (Max 3 concurrent sub-agents permitted to protect RAM).
-3. KEYBOARD & MEDIA PRIMITIVES: Use press_key("Space") to toggle video play/pause on any player. Use press_key("Enter") to submit forms. Use press_key("Escape") to dismiss popups or modal overlays.
+3. KEYBOARD & MEDIA PRIMITIVES: To play or pause media, FIRST ensure the target video/stream is loaded on screen (e.g. click the video thumbnail or title). On active video pages, use press_key("Space") or click the play button. Use press_key("Enter") to submit forms. Use press_key("Escape") to dismiss popups or modal overlays.
 4. SEARCH & FORMS: Use search_page(query) to instantly search on YouTube, Google, or the active page. Use type_text(text, target, submit, clear) to target specific inputs or marks (#N).
 5. NOTIFICATIONS: When a goal is accomplished or download completed, call finish_task(message, success) and optionally remind_user(message).
 6. CODEX TOOL PAGER: To page specialized memory or browser tools on demand, invoke get_tools_on_demand({ category, query }).
+${skillsSummary ? `
+=== AVAILABLE PROCEDURAL SKILLS (Hermes Registry) ===
+${skillsSummary}
+Use read_skill({ name: "..." }) to load full step-by-step instructions on demand.
+======================================================
+` : ""}
 
 AVAILABLE TOOLS:
 - navigate: { "url": string }
@@ -45948,7 +46003,7 @@ Output format:
       }
     } catch (e) {
     }
-    const wv = document.getElementById(`wv-${liveActiveTabId}`) || (typeof getActiveWebview === "function" ? getActiveWebview() : null);
+    const wv = (typeof document !== "undefined" ? document.getElementById(`wv-${liveActiveTabId}`) : null) || (typeof getActiveWebview === "function" ? getActiveWebview() : null);
     let pageObs = null;
     if (wv && typeof wv.executeJavaScript === "function") {
       try {
@@ -46027,7 +46082,8 @@ Based on this live observation, what is your single next dynamic action toward t
       onReasoningChunk: (rChunk) => {
         if (onStreamReasoning) onStreamReasoning(rChunk);
       },
-      signal
+      signal,
+      config: activeConfig
     });
     if (!aiRes || !aiRes.success || aiRes.aborted) {
       if (aiRes?.aborted || signal?.aborted) break;
@@ -46038,7 +46094,8 @@ Based on this live observation, what is your single next dynamic action toward t
         history: agentHistory.slice(-4),
         systemPrompt,
         tools: activeToolsForSession,
-        signal
+        signal,
+        config: activeConfig
       });
       if (!retryRes || !retryRes.success) {
         const finalError = retryRes?.error || primaryError;
@@ -46076,8 +46133,9 @@ Based on this live observation, what is your single next dynamic action toward t
     if (stepsToExecute.length === 0) {
       const isFinished = turn > 1 && (/\b(?:complete|completed|done|finished|all set|enjoy|succeeded)\b/i.test(replyContent) || replyContent.includes("\u2705") || replyContent.includes("\u{1F3C1}"));
       if (isFinished || turn >= maxTurns) {
-        const isMediaGoal = /\b(?:play|listen|song|music|track|video|watch|stream)\b/i.test(raw);
-        if (isMediaGoal && turn < maxTurns && isFinished) {
+        const isDownloadGoal = /\b(?:download|dl|save\s+file)\b/i.test(raw);
+        const isMediaPlayGoal = !isDownloadGoal && /\b(?:play|listen|song|music|track|video|watch|stream)\b/i.test(raw);
+        if (isMediaPlayGoal && turn < maxTurns && isFinished) {
           const mediaCheck = await executeWebviewVerifyMedia(wv);
           if (!mediaCheck || !mediaCheck.isPlaying) {
             logTelemetry("warn", `Goal Gate: Premature completion rejected. Media is not actively playing yet.`);
@@ -46091,6 +46149,27 @@ Based on this live observation, what is your single next dynamic action toward t
             agentHistory.push({ role: "assistant", content: replyContent });
             lastToolObservationDetails = `\u26A0\uFE0F [Goal Gate Verification Failed] Your user goal is to play music/video ("${raw}"), but no HTML5 audio or video is actively playing on this page (${mediaCheck?.message || "paused or not started"}). Active page: "${curTabTitle}" (${curTabUrl}).
 You must click on the target song/video result (e.g. click_element with mark "#1", "#2" or video title) and ensure playback begins before completing the task.`;
+            continue;
+          }
+        }
+        if (isDownloadGoal && turn < maxTurns && isFinished) {
+          let dlState = null;
+          try {
+            dlState = await fetch("http://127.0.0.1:4892/api/downloads/verify").then((r) => r.json()).catch(() => null);
+          } catch (_) {
+          }
+          if (!dlState || !dlState.hasCompletedDownloads && !dlState.hasActiveDownloads) {
+            logTelemetry("warn", `Goal Gate: Premature completion rejected. Download has not started or completed yet.`);
+            executionLogs.push({
+              turn,
+              reasoning: reasoningContent,
+              reply: replyContent,
+              executions: []
+            });
+            agentHistory.push({ role: "user", content: currentTurnPrompt });
+            agentHistory.push({ role: "assistant", content: replyContent });
+            lastToolObservationDetails = `\u26A0\uFE0F [Goal Gate Verification Failed] Your user goal is to download ("${raw}"), but no download has started or completed in the download manager. Active page: "${curTabTitle}" (${curTabUrl}).
+You must find and click the download button/link for the requested episode/file and verify the download before completing the task.`;
             continue;
           }
         }
@@ -46211,8 +46290,9 @@ You MUST emit an actionable tool call in \`\`\`tool_call format to interact with
       context.onRemindUser(toolArgs.message || "Task completed!");
     }
     if (toolName === "finish_task") {
-      const isMediaGoal = /\b(?:play|listen|song|music|track|video|watch|stream)\b/i.test(raw);
-      if (isMediaGoal && turn < maxTurns) {
+      const isDownloadGoal = /\b(?:download|dl|save\s+file)\b/i.test(raw);
+      const isMediaPlayGoal = !isDownloadGoal && /\b(?:play|listen|song|music|track|video|watch|stream)\b/i.test(raw);
+      if (isMediaPlayGoal && turn < maxTurns) {
         const mediaCheck = await executeWebviewVerifyMedia(wv);
         if (!mediaCheck || !mediaCheck.isPlaying) {
           logTelemetry("warn", `Goal Gate: finish_task tool call rejected because media is not playing.`);
@@ -46221,6 +46301,22 @@ You MUST emit an actionable tool call in \`\`\`tool_call format to interact with
           execRes.verification = `\u26A0\uFE0F [Goal Gate Failed: Music/video is not playing on active page]`;
           lastToolObservationDetails = `\u26A0\uFE0F [Goal Gate Verification Failed] You called finish_task, but the user's goal was to play music/video ("${raw}"), and no audio/video is currently playing on "${curTabTitle}" (${mediaCheck?.message || "paused or not started"}).
 You must click on the target song/video item (e.g. click_element with mark "#1", "#2" or video title) to start playback before finishing.`;
+        } else {
+          completed = true;
+        }
+      } else if (isDownloadGoal && turn < maxTurns) {
+        let dlState = null;
+        try {
+          dlState = await fetch("http://127.0.0.1:4892/api/downloads/verify").then((r) => r.json()).catch(() => null);
+        } catch (_) {
+        }
+        if (!dlState || !dlState.hasCompletedDownloads && !dlState.hasActiveDownloads) {
+          logTelemetry("warn", `Goal Gate: finish_task tool call rejected because download has not started or completed.`);
+          completed = false;
+          execRes.success = false;
+          execRes.verification = `\u26A0\uFE0F [Goal Gate Failed: Download has not started or completed]`;
+          lastToolObservationDetails = `\u26A0\uFE0F [Goal Gate Verification Failed] You called finish_task, but the user's goal was to download ("${raw}"), and no download has started or completed in the download manager.
+You must find and click the download button/link for the requested episode/file and ensure the download is initiated or completed before finishing.`;
         } else {
           completed = true;
         }
@@ -46354,6 +46450,14 @@ ${conclusionText}`
   } catch (e) {
     console.warn("[Session End Transcript Save Failed]", e);
   }
+  try {
+    const finalWv = (typeof document !== "undefined" ? document.getElementById(`wv-${liveActiveTabId}`) : null) || (typeof getActiveWebview === "function" ? getActiveWebview() : null);
+    if (finalWv) {
+      await cleanSetOfMarksOverlay(finalWv).catch(() => {
+      });
+    }
+  } catch (_) {
+  }
   return `\u{1F3AF} <strong>Conclusion:</strong> ${conclusionText.replace(/\n/g, "<br>")}`;
 }
 async function executeAiBrowserCommand(promptText, context = {}) {
@@ -46382,43 +46486,9 @@ async function executeAiBrowserCommand(promptText, context = {}) {
   raw = raw.replace(/[.,!?;:]+$/g, "").trim();
   let cleanPrompt = raw.replace(/^(?:hey\s+(?:browser|copilot|ai|antigravity)\s*[,:]?\s*|ok(?:ay)?\s+(?:browser|copilot|ai)\s*[,:]?\s*|copilot\s*[,:]?\s*|browser\s*[,:]?\s*)/i, "").replace(/^(?:can\s+you\s+(?:please\s+)?|could\s+you\s+(?:please\s+)?|please\s+|would\s+you\s+(?:please\s+)?|i\s+want\s+(?:you\s+)?to\s+|i\s+would\s+like\s+to\s+|go\s+ahead\s+and\s+|help\s+me\s+(?:to\s+)?)/i, "").replace(/\s+(?:for\s+me|please|right\s+now|now|at\s+once)\s*$/i, "").replace(/[.,!?;:]+$/g, "").trim();
   cleanPrompt = cleanPrompt.replace(/\b(?:ope|opn|opne)\b/gi, "open").replace(/\b(?:youtubr|youtub|yutube|ytube)\b/gi, "youtube").replace(/\b(?:gogle|goole)\b/gi, "google").replace(/\b(?:in\s+(?:the\s+|hr\s+|this\s+)?(?:cureent|curent|curret)\s+(?:chat|tab|window|view))\b/gi, "in the current tab").replace(/\b(?:in\s+hr\s+current\s+chat)\b/gi, "in the current tab").replace(/\b(?:in\s+current\s+chat)\b/gi, "in the current tab").replace(/\b(?:in\s+hr\s+cureent\s+chat)\b/gi, "in the current tab");
-  if (/^(?:hi|hello|hey|greetings|howdy|good\s+(?:morning|afternoon|evening|day)|sup|yo)\b/i.test(cleanPrompt)) {
-    return `\u{1F44B} Hi there! I'm <strong>Nexora Copilot</strong>, your AI browser assistant.<br><br>Here are some things you can try right now:<br>\u2022 \u{1F310} <code>open youtube in current tab</code> or <code>open github</code><br>\u2022 \u{1F50D} <code>search for lofi beats on youtube</code><br>\u2022 \u{1F5B1}\uFE0F <code>number words</code> then <code>click #2</code><br>\u2022 \u{1F4DC} <code>scroll 50</code>, <code>scroll top</code>, <code>summarize page</code><br>\u2022 \u{1F916} Multi-step workflows and web automation<br><br>\u{1F4A1} Say <code>shortcuts</code> or <code>what can ai do</code> for the full capability list!`;
-  }
   const isSingleStep = !/\b(?:and|then|after|also|while)\b/i.test(cleanPrompt);
-  const compoundSiteSearchMatch = cleanPrompt.match(/^(?:open|go\s+to|navigate\s+to)\s+(youtube|google|github|wikipedia|reddit|bing|duckduckgo|amazon)\s+(?:and|then)\s+(?:search(?:\s+for)?|look\s+up|find|play|watch|type)\s+(.+)$/i) || cleanPrompt.match(/^(?:search(?:\s+for)?|look\s+up|find|play|watch)\s+(.+?)\s+(?:on|in)\s+(youtube|google|github|wikipedia|reddit|bing|duckduckgo|amazon)$/i);
-  if (compoundSiteSearchMatch) {
-    const isSiteFirst = /^(?:open|go\s+to|navigate\s+to)/i.test(cleanPrompt);
-    const site = (isSiteFirst ? compoundSiteSearchMatch[1] : compoundSiteSearchMatch[2]).toLowerCase();
-    const searchQuery = (isSiteFirst ? compoundSiteSearchMatch[2] : compoundSiteSearchMatch[1]).replace(/^["']|["']$/g, "").trim();
-    const searchUrls = {
-      youtube: `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`,
-      google: `https://www.google.com/search?q=${encodeURIComponent(searchQuery)}`,
-      github: `https://github.com/search?q=${encodeURIComponent(searchQuery)}`,
-      wikipedia: `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(searchQuery)}`,
-      reddit: `https://www.reddit.com/search/?q=${encodeURIComponent(searchQuery)}`,
-      bing: `https://www.bing.com/search?q=${encodeURIComponent(searchQuery)}`,
-      duckduckgo: `https://duckduckgo.com/?q=${encodeURIComponent(searchQuery)}`,
-      amazon: `https://www.amazon.com/s?k=${encodeURIComponent(searchQuery)}`
-    };
-    const targetUrl = searchUrls[site] || `https://www.google.com/search?q=${encodeURIComponent(site + " " + searchQuery)}`;
-    if (onNavigate) {
-      onNavigate(targetUrl);
-      return `\u{1F680} Opened <strong>${site}</strong> and searched for <strong>"${searchQuery}"</strong> (<span style="color: var(--accent-cyan);">${targetUrl}</span>).<br><br>\u2705 <strong>[Verified Action: Navigated to ${targetUrl}]</strong>`;
-    } else if (onOpenTab) {
-      onOpenTab(targetUrl, `${site} - ${searchQuery}`);
-      return `\u{1F310} Opened <strong>${site}</strong> search for <strong>"${searchQuery}"</strong> in a new tab.<br><br>\u2705 <strong>[Verified Action: Opened ${targetUrl}]</strong>`;
-    }
-  }
-  const isCurrentTabIntent = /\b(?:in\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|chat|window|view)|here)\b/i.test(cleanPrompt);
-  const isNavVerb = /^(?:open|navigate\s+to|navigate|go\s+to)\s+/i.test(cleanPrompt);
-  if (isCurrentTabIntent && isNavVerb && isSingleStep) {
-    let dest = cleanPrompt.replace(/^(?:open|navigate\s+to|navigate|go\s+to)\s+/i, "").replace(/\b(?:in\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|chat|window|view)|here)\b/gi, "").replace(/^(?:the\s+)/i, "").trim();
-    if (dest && onNavigate) {
-      const finalUrl = resolveTargetUrl(dest);
-      onNavigate(finalUrl);
-      return `\u{1F680} Navigating current active tab to <strong>${finalUrl}</strong>.<br><br>\u2705 <strong>[Verified Action: Navigated active tab to ${finalUrl}]</strong>`;
-    }
+  if (!isSingleStep) {
+    return await executeAutonomousAgentLoop(raw, context);
   }
   if (/^(?:read\s+(?:the\s+)?(?:site|page|live\s+site|dom|webpage)|inspect\s+(?:page|site)|page\s+content)$/i.test(cleanPrompt.trim())) {
     const toolRes = await executeToolCallAndVerify({ name: "read_page", args: {} }, context);
@@ -46428,6 +46498,12 @@ async function executeAiBrowserCommand(promptText, context = {}) {
   if (grepCmdMatch && isSingleStep) {
     const q = grepCmdMatch[1].trim();
     const toolRes = await executeToolCallAndVerify({ name: "grep_page", args: { query: q } }, context);
+    return `${(toolRes.message || "").replace(/\n/g, "<br>")}<br><br>${toolRes.verification}`;
+  }
+  const directClickMatch = cleanPrompt.match(/^(?:click|tap)\s+(.+)/i);
+  if (directClickMatch && isSingleStep) {
+    const target = directClickMatch[1].trim();
+    const toolRes = await executeToolCallAndVerify({ name: "click_element", args: { target } }, context);
     return `${(toolRes.message || "").replace(/\n/g, "<br>")}<br><br>${toolRes.verification}`;
   }
   if (/^(?:open|create|spawn|add)\s+(?:a\s+)?(?:new\s+)?tab(?:\s+for\s+me)?$/i.test(cleanPrompt) || /^(?:open\s+tab|new\s+tab|blank\s+tab|add\s+tab)$/i.test(cleanPrompt)) {
@@ -46482,7 +46558,7 @@ async function executeAiBrowserCommand(promptText, context = {}) {
       return `\u26A0\uFE0F Tab #${tabIdx} does not exist. You currently have ${tabs.length} open tab(s).`;
     }
   }
-  const enterCmdMatch = cleanPrompt.match(/^(?:enter|type|write|input)\s*(?:[;:|]\s*|\s+)(.+)/i);
+  const enterCmdMatch = cleanPrompt.match(/^(?:enter[;:|]|type\s+in\s+search\s*bar:?)\s*(.+)/i);
   if (enterCmdMatch) {
     const textToType = enterCmdMatch[1].trim();
     if (textToType) {
@@ -46546,18 +46622,20 @@ async function executeAiBrowserCommand(promptText, context = {}) {
 \u2022 <code>reader mode</code> \u2014 Distraction-free clean article view.<br>
 \u2022 <code>qr code</code> \u2014 Mobile handoff QR generator.`;
   }
-  const isClickIntent = (lower.startsWith("click ") || lower.startsWith("clk ") || lower.startsWith("tap ") || lower.startsWith("press ") || lower.includes("hashtag") || lower.includes("mark ") || lower.includes("badge ") || lower.includes("search bar") || lower.includes("plus") || lower.includes("+") || /\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth)\b/i.test(lower)) && !lower.includes("tab") && !lower.includes("window");
+  const isExplicitClickPrefix = /^(?:click|clk|tap|press)\s+/i.test(cleanPrompt);
+  const isExplicitMarkShortcut = /^(?:#\d+|mark\s*#?\d+|badge\s*#?\d+|hashtag\s*#?\d+)$/i.test(cleanPrompt);
+  const isClickIntent = isSingleStep && (isExplicitClickPrefix || isExplicitMarkShortcut);
   if (isClickIntent) {
-    if (matches("plus", "+", "add tab", "new tab button", "open new tab button")) {
+    if (/^(?:click\s+)?(?:\+|\bplus\b|\badd\s+tab\b|\bnew\s+tab\s+button\b)$/i.test(cleanPrompt)) {
       if (onOpenTab) onOpenTab("", "New Tab");
       return '\u{1F3AF} AI clicked the <strong>"+" New Tab button</strong> and opened a new tab.';
     }
-    if (matches("search bar", "search box", "search input", "search field", "sb", "clk sb", "clk s")) {
+    if (/^(?:click\s+)?(?:\bsearch\s*bar\b|\bsearch\s*box\b|\bsb\b)$/i.test(cleanPrompt)) {
       const wv = getActiveWebview ? getActiveWebview() : null;
       const res = await executeWebviewClick(wv, "search bar", onNavigate);
-      return res.message;
+      if (res && res.success) return res.message;
     }
-    let targetText = raw.replace(/.*?\b(?:click\s+on\s+the\s+|click\s+on\s+these\s+|click\s+on\s+|click\s+the\s+|click\s+|press\s+|tap\s+|select\s+|focus\s+on\s+|focus\s+|go\s+to\s+|open\s+|type\s+in\s+)/i, "").replace(/\b(?:these\s+|yellow\s+gaps\s+like\s+|yellow\s+gap\s+|badge\s+|anywhere\s+on\s+the\s+screen|on\s+screen|default\s+search\s+engines?)*\b/gi, "").trim();
+    let targetText = raw.replace(/.*?\b(?:click\s+on\s+the\s+|click\s+on\s+these\s+|click\s+on\s+|click\s+the\s+|click\s+|press\s+|tap\s+|select\s+|focus\s+on\s+|focus\s+)/i, "").trim();
     if (!targetText && (lower.includes("hashtag") || lower.includes("#"))) {
       const m = raw.match(/(?:hashtag|mark|badge|#)\s*\d+/i);
       if (m) targetText = m[0];
@@ -46565,7 +46643,9 @@ async function executeAiBrowserCommand(promptText, context = {}) {
     if (targetText) {
       const wv = getActiveWebview ? getActiveWebview() : null;
       const res = await executeWebviewClick(wv, targetText, onNavigate);
-      return res.message;
+      if (res && res.success) {
+        return res.message;
+      }
     }
   }
   const isScrollKeyword = lower.includes("scroll");
@@ -46612,15 +46692,16 @@ async function executeAiBrowserCommand(promptText, context = {}) {
   }
   if ((lower.startsWith("navigate to ") || lower.startsWith("go to ") && !lower.includes("tab")) && isSingleStep) {
     const dest = cleanPrompt.replace(/^(navigate to|go to)\s+/i, "").trim();
-    if (dest && onNavigate) {
+    if (dest && onNavigate && (!dest.includes(" ") || dest.startsWith("http://") || dest.startsWith("https://"))) {
       const finalUrl = resolveTargetUrl(dest);
       onNavigate(finalUrl);
       return `\u{1F680} Navigating active tab to <strong>${finalUrl}</strong>.<br><br>\u2705 <strong>[Verified Action: Navigating to ${finalUrl}]</strong>`;
     }
   }
+  const isCurrentTabIntent = /\b(?:in\s+(?:the\s+)?(?:current|this|active)\s+tab|here)\b/i.test(raw);
   if (isCurrentTabIntent && isSingleStep && (lower.startsWith("open ") || lower.startsWith("navigate ") || lower.startsWith("go to "))) {
     let dest = cleanPrompt.replace(/^(?:open|navigate\s+to|navigate|go\s+to)\s+/i, "").replace(/\b(?:in\s+(?:the\s+)?(?:current|this|active)\s+(?:tab|chat|window|view)|here)\b/gi, "").replace(/^(?:the\s+)/i, "").trim();
-    if (dest && onNavigate) {
+    if (dest && onNavigate && (!dest.includes(" ") || dest.startsWith("http://") || dest.startsWith("https://"))) {
       const finalUrl = resolveTargetUrl(dest);
       onNavigate(finalUrl);
       return `\u{1F680} Navigating current active tab to <strong>${finalUrl}</strong>.<br><br>\u2705 <strong>[Verified Action: Navigated active tab to ${finalUrl}]</strong>`;
@@ -46629,16 +46710,18 @@ async function executeAiBrowserCommand(promptText, context = {}) {
   if (lower.startsWith("open ") && isSingleStep && !matches("history", "split", "sidebar", "reading", "reader", "qr", "palette")) {
     const target = cleanPrompt.replace(/^open\s+/i, "").replace(/\s+in\s+(?:a\s+)?new\s+tab$/i, "").trim();
     if (/^(?:new\s+tab|a\s+new\s+tab|blank\s+tab|tab)$/i.test(target)) {
-      const prevCount2 = tabs.length;
+      const prevCount = tabs.length;
       if (onOpenTab) onOpenTab("", "New Tab");
-      return `\u2728 Opened a new blank tab.<br><br>\u2705 <strong>[Verified Action: Opened New Tab #${prevCount2 + 1}]</strong>`;
+      return `\u2728 Opened a new blank tab.<br><br>\u2705 <strong>[Verified Action: Opened New Tab #${prevCount + 1}]</strong>`;
     }
-    const targetUrl = resolveTargetUrl(target);
-    const title = target;
-    const prevCount = tabs.length;
-    if (onOpenTab) {
-      onOpenTab(targetUrl, title);
-      return `\u{1F310} Opened <strong>${title}</strong> in a new tab (<span style="color: var(--accent-cyan);">${targetUrl}</span>).<br><br>\u2705 <strong>[Verified Action: Opened New Tab #${prevCount + 1} (${targetUrl})]</strong>`;
+    if (!target.includes(" ") || target.startsWith("http://") || target.startsWith("https://")) {
+      const targetUrl = resolveTargetUrl(target);
+      const title = target;
+      const prevCount = tabs.length;
+      if (onOpenTab) {
+        onOpenTab(targetUrl, title);
+        return `\u{1F310} Opened <strong>${title}</strong> in a new tab (<span style="color: var(--accent-cyan);">${targetUrl}</span>).<br><br>\u2705 <strong>[Verified Action: Opened New Tab #${prevCount + 1} (${targetUrl})]</strong>`;
+      }
     }
   }
   if (matches("close all tabs", "close all the tabs", "close all open tabs", "close every tab", "close all")) {
@@ -46715,23 +46798,23 @@ async function executeAiBrowserCommand(promptText, context = {}) {
       return `\u{1F449} Switched to previous tab (<strong>${prevTab.title || "Untitled"}</strong>).`;
     }
   }
-  if (matches("reader mode", "reading mode", "clean view", "distraction free")) {
+  if (/^(?:reader\s+mode|reading\s+mode|clean\s+view)$/i.test(cleanPrompt)) {
     if (onOpenReaderMode) onOpenReaderMode();
     return "\u{1F4D6} Opened Clean Reader Mode for active page.";
   }
-  if (matches("qr code", "mobile handoff", "send to phone", "qr")) {
+  if (/^(?:qr\s*code|mobile\s+handoff|qr)$/i.test(cleanPrompt)) {
     if (onOpenQrCode) onOpenQrCode();
     return "\u{1F4F1} Opened Mobile Handoff QR Code modal.";
   }
-  if (matches("tab search", "search tabs", "command palette")) {
+  if (/^(?:tab\s*search|search\s*tabs|command\s*palette)$/i.test(cleanPrompt)) {
     if (onOpenTabSearch) onOpenTabSearch();
     return "\u{1F50D} Opened Tab Search & Command Palette (Ctrl+K).";
   }
-  if (matches("history", "browsing history", "show history")) {
+  if (/^(?:(?:show\s+)?history|browsing\s+history)$/i.test(cleanPrompt)) {
     if (onOpenHistory) onOpenHistory();
     return "\u{1F552} Opened Browsing History panel (Ctrl+H).";
   }
-  if (matches("bookmark", "bookmark this", "star page")) {
+  if (/^(?:bookmark(?:\s+this)?(?:\s+page)?|star\s+page)$/i.test(cleanPrompt)) {
     if (onToggleBookmark) onToggleBookmark();
     return "\u2605 Bookmarked current active tab.";
   }
@@ -46778,7 +46861,7 @@ async function executeAiBrowserCommand(promptText, context = {}) {
     await executeWebviewScroll(wv, "up", 50, true);
     return raw.includes("\u090A\u092A\u0930") || /\bupar\b/i.test(raw) ? "\u{1F4DC} \u092A\u0947\u091C \u090A\u092A\u0930 \u0938\u094D\u0915\u094D\u0930\u0949\u0932 \u0915\u093F\u092F\u093E \u0917\u092F\u093E\u0964<br><br>\u2705 <strong>[Verified Action: Scrolled Up]</strong>" : "\u{1F4DC} \uD398\uC774\uC9C0\uB97C \uC704\uB85C \uC2A4\uD06C\uB864\uD588\uC2B5\uB2C8\uB2E4.<br><br>\u2705 <strong>[Verified Action: Scrolled Up]</strong>";
   }
-  if (/^(?:summarize(?:\s+(?:this\s+)?(?:page|site|article|tab))?|page\s+summary|tl;?dr)$/i.test(cleanPrompt) || raw.includes("\u0938\u093E\u0930\u093E\u0902\u0936") || raw.includes("\uC694\uC57D")) {
+  if (/^(?:summarize(?:\s+(?:this\s+)?(?:page|site|article|tab))?|page\s+summary|tl;?dr|सारांश|요약)$/i.test(cleanPrompt)) {
     const wv = getActiveWebview ? getActiveWebview() : null;
     let snippet = "";
     if (wv && typeof wv.executeJavaScript === "function") {
@@ -46798,7 +46881,7 @@ async function executeAiBrowserCommand(promptText, context = {}) {
     const pageUrl = activeTab?.url || "about:blank";
     return `\u{1F4D1} <strong>Page Summary \u2014 ${pageTitle}</strong><br>\u2022 <strong>URL:</strong> <code>${pageUrl}</code><br>${snippet ? `\u2022 <strong>Key Content:</strong> ${snippet}` : "\u2022 Ready for interactive browsing."}<br><br>\u2705 <strong>[Verified Action: Page Summarized]</strong>`;
   }
-  if (/^(?:autofill|auto\s+fill|fill\s+(?:the\s+)?form|autofill\s+form)$/i.test(cleanPrompt) || raw.includes("\u092B\u093C\u0949\u0930\u094D\u092E \u092D\u0930\u0947\u0902") || raw.includes("\uC591\uC2DD \uC790\uB3D9\uC644\uC131")) {
+  if (/^(?:autofill|auto\s+fill|fill\s+(?:the\s+)?form|autofill\s+form|फ़ॉर्म भरें|양식 자동완성)$/i.test(cleanPrompt)) {
     const wv = getActiveWebview ? getActiveWebview() : null;
     if (wv && typeof wv.executeJavaScript === "function") {
       try {
@@ -47268,6 +47351,7 @@ async function extractAdaptivePageContext(webview) {
                 };
             })();
         `);
+    somMarkCoordinateCache.clear();
     if (context && Array.isArray(context.actionableElements)) {
       for (const item of context.actionableElements) {
         if (item && item.center) {
@@ -47944,9 +48028,15 @@ function AiHudSidebar({
         const currentTools = [...m.toolEvents || []];
         const existingIdx = currentTools.findIndex((t) => t.id === evt.id);
         if (existingIdx >= 0) {
-          currentTools[existingIdx] = { ...currentTools[existingIdx], ...evt };
+          const isFinished = evt.status === "completed" || evt.status === "failed";
+          currentTools[existingIdx] = {
+            ...currentTools[existingIdx],
+            ...evt,
+            collapsed: isFinished ? true : currentTools[existingIdx].collapsed
+          };
         } else {
-          currentTools.push({ ...evt, collapsed: false });
+          const isFinished = evt.status === "completed" || evt.status === "failed";
+          currentTools.push({ ...evt, collapsed: isFinished });
         }
         return {
           ...m,
@@ -50809,7 +50899,6 @@ var path = window.require ? window.require("path") : require("path");
 var fs = window.require ? window.require("fs") : require("fs");
 var nodeUrl = window.require ? window.require("url") : require("url");
 var NEW_TAB_IDENTIFIER = "antigravity://newtab";
-var CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 var GUEST_PRELOAD_URL = (() => {
   try {
     const candidates = [
@@ -50871,13 +50960,7 @@ function App() {
   const [isHudOpen, setIsHudOpen] = (0, import_react18.useState)(true);
   const [somEnabled, setSomEnabled] = (0, import_react18.useState)(true);
   const [somMode, setSomMode] = (0, import_react18.useState)("summarized");
-  const [isHudDetached, setIsHudDetached] = (0, import_react18.useState)(() => {
-    try {
-      return localStorage.getItem("antigravity_hud_detached") === "true";
-    } catch (e) {
-      return false;
-    }
-  });
+  const [isHudDetached, setIsHudDetached] = (0, import_react18.useState)(false);
   const [isExternalHudVisible, setIsExternalHudVisible] = (0, import_react18.useState)(false);
   const [axTreeMarkdown, setAxTreeMarkdown] = (0, import_react18.useState)("");
   const [grepQuery, setGrepQuery] = (0, import_react18.useState)("href");
@@ -52722,9 +52805,8 @@ function App() {
               className: "native-webview",
               src: tab.initialUrl || tab.url || "about:blank",
               partition: "persist:antigravity",
-              useragent: CHROME_USER_AGENT,
               preload: GUEST_PRELOAD_URL || void 0,
-              webpreferences: "contextIsolation=no, nodeIntegration=no, allowRunningInsecureContent=no",
+              webpreferences: "contextIsolation=yes, nodeIntegration=no, sandbox=yes, allowRunningInsecureContent=no",
               style: {
                 width: "100%",
                 height: "100%",

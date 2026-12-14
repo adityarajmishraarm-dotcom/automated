@@ -1004,7 +1004,7 @@ export async function sendChatMessage({
         };
 
         // Pass native tools array if provider supports tools (e.g. OpenAI, OpenRouter)
-        if (tools && tools.length > 0 && config.id !== 'lmstudio' && config.id !== 'ollama') {
+        if (tools && tools.length > 0 && config.id !== 'lmstudio' && config.id !== 'ollama' && config.id !== 'ornith') {
             requestBody.tools = tools;
         }
 
@@ -1259,7 +1259,7 @@ export async function streamChatMessage({
             stream: true
         };
 
-        if (tools && tools.length > 0 && config.id !== 'lmstudio' && config.id !== 'ollama') {
+        if (tools && tools.length > 0 && config.id !== 'lmstudio' && config.id !== 'ollama' && config.id !== 'ornith') {
             requestBody.tools = tools;
         }
 
@@ -1281,7 +1281,8 @@ export async function streamChatMessage({
                 imageBase64,
                 systemPrompt,
                 history,
-                tools
+                tools,
+                config
             });
             if (nonStreamRes && nonStreamRes.success) {
                 if (nonStreamRes.reasoning && onReasoningChunk) {
@@ -1349,7 +1350,7 @@ export async function streamChatMessage({
                                 if (tc.function?.name) {
                                     if (!toolCallsAccumulator[idx].name) {
                                         toolCallsAccumulator[idx].name = tc.function.name;
-                                    } else if (!toolCallsAccumulator[idx].name.includes(tc.function.name)) {
+                                    } else if (toolCallsAccumulator[idx].name !== tc.function.name && !toolCallsAccumulator[idx].name.endsWith(tc.function.name)) {
                                         toolCallsAccumulator[idx].name += tc.function.name;
                                     }
                                 }
@@ -1394,4 +1395,3 @@ export async function streamChatMessage({
         };
     }
 }
-

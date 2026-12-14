@@ -634,9 +634,15 @@ export default function AiHudSidebar({
                 const currentTools = [...(m.toolEvents || [])];
                 const existingIdx = currentTools.findIndex(t => t.id === evt.id);
                 if (existingIdx >= 0) {
-                    currentTools[existingIdx] = { ...currentTools[existingIdx], ...evt };
+                    const isFinished = evt.status === 'completed' || evt.status === 'failed';
+                    currentTools[existingIdx] = { 
+                        ...currentTools[existingIdx], 
+                        ...evt,
+                        collapsed: isFinished ? true : currentTools[existingIdx].collapsed
+                    };
                 } else {
-                    currentTools.push({ ...evt, collapsed: false });
+                    const isFinished = evt.status === 'completed' || evt.status === 'failed';
+                    currentTools.push({ ...evt, collapsed: isFinished });
                 }
                 return {
                     ...m,

@@ -172,6 +172,13 @@ class SkillManager {
   }
 
   /**
+   * Alias for formatPromptSummary()
+   */
+  formatLeanSkillsSummary() {
+    return this.formatPromptSummary();
+  }
+
+  /**
    * Read full procedural instructions for a skill on demand (`read_skill`).
    * Searches across all registered skill roots.
    * @param {string} name 

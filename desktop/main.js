@@ -1,4 +1,9 @@
-const { app, BrowserWindow, ipcMain, session, shell, dialog, nativeImage, webContents } = require('electron');
+// Clear ELECTRON_RUN_AS_NODE if inherited to prevent child instances from breaking
+if (process.env.ELECTRON_RUN_AS_NODE) {
+    delete process.env.ELECTRON_RUN_AS_NODE;
+}
+
+const { app, BrowserWindow, ipcMain, session, shell, dialog, nativeImage, webContents, components } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -51,7 +56,15 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const braveAdblock = require('./adblock_engine');
+const youtubeAdblock = require('./youtube_adblock');
 const whisperEngine = require('./whisper_engine');
+
+ipcMain.on('youtube-shields-css', event => {
+    const url = event.senderFrame?.url;
+    event.returnValue = youtubeAdblock.isYouTubeUrl(url) && braveAdblock.mode !== 'off'
+        ? youtubeAdblock.getCosmeticCSS(url)
+        : '';
+});
 
 // Second Brain Subsystem Initialization (Hybrid Markdown + SQLite Memory Layer)
 let secondBrainMemoryManager = null;
@@ -61,9 +74,9 @@ let secondBrainReflectionEngine = null;
 let secondBrainLifecycleManager = null;
 
 try {
-    let sbPath = path.resolve(__dirname, '..', 'second brain');
+    const sbPath = path.resolve(__dirname, '..', 'second brain');
     if (!fs.existsSync(sbPath)) {
-        sbPath = path.resolve(__dirname, '..', '..', 'second brain');
+        throw new Error(`Second Brain folder not found at "${sbPath}". Attached strictly to automated browser/second brain only.`);
     }
     const MemoryManager = require(path.join(sbPath, 'memory_manager'));
     const MemoryRetriever = require(path.join(sbPath, 'memory_retriever'));
@@ -71,7 +84,8 @@ try {
     const ReflectionEngine = require(path.join(sbPath, 'reflection_engine'));
     const LifecycleManager = require(path.join(sbPath, 'lifecycle_manager'));
 
-    secondBrainMemoryManager = new MemoryManager();
+    const memoryBaseDir = path.join(sbPath, 'memory');
+    secondBrainMemoryManager = new MemoryManager(memoryBaseDir);
     secondBrainMemoryRetriever = new MemoryRetriever(secondBrainMemoryManager);
     secondBrainSkillManager = new SkillManager();
     secondBrainReflectionEngine = new ReflectionEngine({
@@ -88,40 +102,12 @@ try {
     // Start morning 8:00 AM daily reflection cron schedule
     secondBrainLifecycleManager.startMorningCron();
 
-    console.log('[Second Brain] Initialized with', secondBrainSkillManager.listSkills().length, 'procedural skills and 8:00 AM reflection schedule active.');
+    console.log('[Second Brain] Strictly attached to automated browser/second brain with', secondBrainSkillManager.listSkills().length, 'procedural skills and 8:00 AM reflection schedule active.');
 } catch (e) {
     console.warn('[Second Brain Init in main.js]', e.message);
 }
 
 let mainWindow;
-
-// Adblock filter list (EasyList & uBlock Origin rules)
-const blockedPatterns = [
-    '*://*.doubleclick.net/*',
-    '*://*.google-analytics.com/*',
-    '*://*.googlesyndication.com/*',
-    '*://*.adnxs.com/*',
-    '*://*.criteo.com/*',
-    '*://*.scorecardresearch.com/*',
-    '*://*.quantserve.com/*',
-    '*://*.hotjar.com/*',
-    '*://*.amazon-adsystem.com/*',
-    '*://*/*ads.js*',
-    '*://*/*analytics.js*',
-    '*://*/*prebid.js*',
-    '*://*/*gtag/js*',
-    '*://*.hotstarads.com/*',
-    '*://*.jioads.*/*',
-    '*://ads.jio.com/*',
-    '*://*.spotify.com/ad-logic/*',
-    '*://*.spotify.com/commercial-break/*',
-    '*://spclient.wg.spotify.com/ads/*'
-];
-
-// Precompile regexes once at startup to avoid per-request regex construction
-const blockedRegexes = blockedPatterns.map(pattern => {
-    return new RegExp('^' + pattern.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
-});
 
 let adblockStats = {
     blockedCount: 0
@@ -134,7 +120,8 @@ global.__testConfig = {
 };
 global.__networkLog = [];
 
-const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const chromeMajor = process.versions.chrome.split('.')[0];
+const CHROME_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`;
 
 // Persistent Storage Paths
 const DOWNLOADS_FILE = path.join(app.getPath('userData'), 'downloads.json');
@@ -260,8 +247,13 @@ function createWindow() {
     });
 
     mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-        webPreferences.contextIsolation = false;
+        webPreferences.contextIsolation = true;
         webPreferences.nodeIntegration = false;
+        webPreferences.sandbox = true;
+        webPreferences.allowRunningInsecureContent = false;
+        webPreferences.preload = path.join(__dirname, 'guest_preload.js');
+        delete params.preload;
+        delete params.preloadURL;
     });
 
     mainWindow.once('ready-to-show', () => {
@@ -320,68 +312,68 @@ function createWindow() {
     function configureBrowserSession(targetSession, registerGuestPreload = false) {
         if (!targetSession) return;
 
-        // Set genuine Chrome User Agent (Bypasses Google OAuth "This browser or app may not be secure" block)
+        // Keep guest navigation and request headers on the same Chromium version.
         targetSession.setUserAgent(CHROME_USER_AGENT);
 
         // Configure guest preload script ONLY for guest webview partitions (never on the host React shell)
         if (registerGuestPreload) {
-            const guestPreloadPath = path.join(__dirname, 'guest_preload.js');
+            const preloadPaths = ['guest_preload.js', 'youtube_adblock.js'].map(file => path.join(__dirname, file));
             if (typeof targetSession.registerPreloadScript === 'function') {
-                try {
-                    targetSession.registerPreloadScript({ type: 'frame', filePath: guestPreloadPath });
-                } catch (e) {
-                    console.warn('[Session] Failed to register preload script:', e.message);
+                for (const filePath of preloadPaths) {
+                    try {
+                        targetSession.registerPreloadScript({ type: 'frame', filePath });
+                    } catch (e) {
+                        console.warn('[Session] Failed to register preload script:', filePath, e.message);
+                    }
                 }
             } else if (typeof targetSession.setPreloads === 'function') {
                 try {
-                    targetSession.setPreloads([guestPreloadPath]);
+                    targetSession.setPreloads(preloadPaths);
                 } catch (e) {
                     console.warn('[Session] Failed to set session preloads:', e.message);
                 }
             }
         }
 
+        // Secure permission handling: deny sensitive device permissions (media/camera, mic, geolocation, notifications)
+        const SENSITIVE_PERMISSIONS = new Set(['media', 'geolocation', 'notifications', 'midi', 'midiSysex', 'openExternal', 'pointerLock']);
         targetSession.setPermissionRequestHandler((webContents, permission, callback) => {
-            if (permission === 'notifications') {
+            if (SENSITIVE_PERMISSIONS.has(permission)) {
                 return callback(false);
             }
-            callback(true);
+            callback(permission === 'fullscreen');
         });
 
         targetSession.setPermissionCheckHandler((webContents, permission) => {
-            return true;
+            if (SENSITIVE_PERMISSIONS.has(permission)) {
+                return false;
+            }
+            return permission === 'fullscreen';
         });
 
         // Strip Electron signature and enforce standard Chrome client hints for Google accounts and secure services
         targetSession.webRequest.onBeforeSendHeaders((details, callback) => {
             const url = details.url.toLowerCase();
+            // Chromium already supplies the client hints visible to YouTube's player.
+            // Keep those hints consistent across the watch page and media requests.
+            if ([details.url, details.initiatorOrigin, details.referrer].some(youtubeAdblock.isYouTubeUrl)) {
+                return callback({ cancel: false });
+            }
             // Fast-path media streams: direct wire throughput
             if (url.includes('googlevideo.com') || url.includes('videoplayback')) {
                 return callback({ cancel: false });
             }
             const requestHeaders = Object.assign({}, details.requestHeaders);
             requestHeaders['User-Agent'] = CHROME_USER_AGENT;
-            requestHeaders['sec-ch-ua'] = '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"';
+            requestHeaders['sec-ch-ua'] = `"Chromium";v="${chromeMajor}", "Not:A-Brand";v="24", "Google Chrome";v="${chromeMajor}"`;
             requestHeaders['sec-ch-ua-mobile'] = '?0';
             requestHeaders['sec-ch-ua-platform'] = '"Windows"';
             callback({ cancel: false, requestHeaders });
         });
 
-        // Strip restrictive Content-Security-Policy headers so external typography stylesheets and clean playback run on every website
+        // Enforce strict web security posture: preserve Content-Security-Policy (CSP) headers
         targetSession.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, callback) => {
-            const url = details.url.toLowerCase();
-            // Fast-path media chunks: avoid header mutation on video streams
-            if (url.includes('googlevideo.com') || url.includes('videoplayback') || url.includes('.mp4') || url.includes('.m3u8') || url.includes('.mpd')) {
-                return callback({ cancel: false });
-            }
-            const responseHeaders = Object.assign({}, details.responseHeaders);
-            for (const key of Object.keys(responseHeaders)) {
-                const lowerKey = key.toLowerCase();
-                if (lowerKey === 'content-security-policy' || lowerKey === 'content-security-policy-report-only' || lowerKey === 'x-content-security-policy') {
-                    delete responseHeaders[key];
-                }
-            }
-            callback({ cancel: false, responseHeaders });
+            callback({ cancel: false, responseHeaders: details.responseHeaders });
         });
 
         // Universal Network Interception: Brave adblock-rust filter matches
@@ -438,14 +430,37 @@ function createWindow() {
                 return callback({ cancel: false });
             }
 
+            if (details.resourceType === 'mainFrame' && details.method === 'GET') {
+                const redirectURL = youtubeAdblock.getWatchRedirect(url);
+                if (redirectURL) return callback({ redirectURL });
+            }
+
+            const youtubeAction = youtubeAdblock.requestAction(details);
+            if (youtubeAction === 'allow') return callback({ cancel: false });
+            if (youtubeAction === 'block') {
+                adblockStats.blockedCount++;
+                braveAdblock.recordBlocked(url, { rule: 'YouTube ad asset', category: 'ad' });
+                broadcastShieldsThrottled();
+                return callback({ cancel: true });
+            }
+
             // Whitelist media streaming, video chunks, and player integrity endpoints unconditionally (bypassed for Hotstar ad URLs)
             const isHotstarAdUrl = /(?:jioads|hotstarads|hesads\.akamaized\.net|bifrost-api\.hotstar\.com|\/videos\/ads\/)/i.test(lowerUrl);
             if (!isHotstarAdUrl) {
-                for (const exception of braveAdblock.exceptionRules) {
-                    if (lowerUrl.includes(exception)) {
-                        return callback({ cancel: false });
+                try {
+                    const parsedUrl = new URL(url);
+                    const host = parsedUrl.hostname.toLowerCase();
+                    const path = parsedUrl.pathname.toLowerCase();
+                    for (const exception of braveAdblock.exceptionRules) {
+                        const excLower = exception.toLowerCase();
+                        if (excLower.startsWith('/') && path.startsWith(excLower)) {
+                            return callback({ cancel: false });
+                        }
+                        if (host === excLower || host.endsWith('.' + excLower)) {
+                            return callback({ cancel: false });
+                        }
                     }
-                }
+                } catch (_) {}
             }
 
             // 1. Primary: High-speed Brave adblock-rust engine inspection
@@ -453,16 +468,6 @@ function createWindow() {
             if (decision.block) {
                 adblockStats.blockedCount++;
                 braveAdblock.recordBlocked(url, decision);
-                broadcastShieldsThrottled();
-                return respondToBlockedAd(url, details, callback);
-            }
-
-            // 2. Secondary fallback: Check against precompiled pattern rules
-            const matchesPattern = blockedRegexes.some(regex => regex.test(url));
-
-            if (matchesPattern) {
-                adblockStats.blockedCount++;
-                braveAdblock.recordBlocked(url, { block: true, rule: 'Pattern Filter Rule', category: 'ad' });
                 broadcastShieldsThrottled();
                 return respondToBlockedAd(url, details, callback);
             }
@@ -659,8 +664,7 @@ function createWindow() {
 app.on('web-contents-created', (event, contents) => {
     if (!contents || contents.isDestroyed()) return;
     if (contents.getType() === 'webview') {
-        let lastInjectedUrl = '';
-        const injectUniversalShields = (force = false) => {
+        const injectUniversalShields = () => {
             if (!contents || contents.isDestroyed()) return;
             let url = '';
             try {
@@ -668,9 +672,7 @@ app.on('web-contents-created', (event, contents) => {
             } catch (e) {
                 return;
             }
-            if (!url || url === 'about:blank') return;
-            if (!force && lastInjectedUrl === url) return;
-            lastInjectedUrl = url;
+            if (!url || url === 'about:blank' || youtubeAdblock.isYouTubeUrl(url)) return;
             const cosmeticCss = braveAdblock.getCosmeticCSS(url);
             if (cosmeticCss && !contents.isDestroyed()) {
                 contents.insertCSS(cosmeticCss, { cssOrigin: 'user' }).catch(() => { });
@@ -745,23 +747,7 @@ app.on('web-contents-created', (event, contents) => {
             }
         });
 
-        contents.on('dom-ready', () => {
-            if (!contents || contents.isDestroyed()) return;
-            injectUniversalShields(true);
-        });
-        contents.on('did-navigate', () => {
-            if (!contents || contents.isDestroyed()) return;
-            lastInjectedUrl = '';
-            injectUniversalShields(false);
-        });
-        contents.on('did-navigate-in-page', () => {
-            if (!contents || contents.isDestroyed()) return;
-            lastInjectedUrl = '';
-            injectUniversalShields(true);
-        });
-        contents.on('destroyed', () => {
-            lastInjectedUrl = '';
-        });
+        contents.on('dom-ready', injectUniversalShields);
     }
 });
 
@@ -892,7 +878,20 @@ function startAiControlServer(port = 4892) {
     if (aiControlServer) return;
 
     aiControlServer = http.createServer(async (req, res) => {
-        res.setHeader('Access-Control-Allow-Origin', '*');
+        const origin = req.headers.origin;
+        if (origin) {
+            const isLocal = origin.startsWith('http://localhost') || 
+                            origin.startsWith('http://127.0.0.1') || 
+                            origin.startsWith('chrome-extension://') || 
+                            origin.startsWith('vscode-webview://');
+            if (!isLocal) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ error: 'Access denied: Cross-origin requests from external web pages are forbidden.' }));
+            }
+            res.setHeader('Access-Control-Allow-Origin', origin);
+        } else {
+            res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1');
+        }
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -979,6 +978,19 @@ function startAiControlServer(port = 4892) {
                     app.exit(0);
                 }, 200);
                 return;
+            }
+
+            if (pathname === '/api/window/eval' && req.method === 'POST') {
+                const body = await readBody();
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    try {
+                        const result = await mainWindow.webContents.executeJavaScript(body.script);
+                        return sendJson(200, { success: true, result });
+                    } catch (err) {
+                        return sendJson(500, { success: false, error: err.message });
+                    }
+                }
+                return sendJson(500, { success: false, error: 'Main window not available' });
             }
 
             if (pathname === '/api/focus' && req.method === 'POST') {
@@ -1163,12 +1175,49 @@ function startAiControlServer(port = 4892) {
                     totalSummaries: summaries.length,
                     totalSkills: skills.length,
                     anchors: {
-                        soulLength: anchors.soul.length,
-                        userLength: anchors.user.length,
-                        memoryLength: anchors.memory.length,
-                        heartbeatLength: anchors.heartbeat.length
+                        soul: anchors.soul,
+                        user: anchors.user,
+                        memory: anchors.memory,
+                        heartbeat: anchors.heartbeat,
+                        soulLength: (anchors.soul || '').length,
+                        userLength: (anchors.user || '').length,
+                        memoryLength: (anchors.memory || '').length,
+                        heartbeatLength: (anchors.heartbeat || '').length
                     }
                 });
+            }
+
+            if (pathname === '/api/context/session-start' && (req.method === 'GET' || req.method === 'POST')) {
+                if (!secondBrainLifecycleManager) return sendJson(503, { success: false, error: 'Second Brain not initialized' });
+                const sessionStart = secondBrainLifecycleManager.onSessionStart();
+                const skillsSummary = secondBrainSkillManager ? secondBrainSkillManager.formatPromptSummary() : '';
+                return sendJson(200, { success: true, ...sessionStart, skillsSummary });
+            }
+
+            if (pathname === '/api/context/precompact' && req.method === 'POST') {
+                if (!secondBrainLifecycleManager) return sendJson(503, { success: false, error: 'Second Brain not initialized' });
+                const body = await readBody();
+                const result = secondBrainLifecycleManager.onPreCompact(body);
+                return sendJson(200, { success: true, ...result });
+            }
+
+            if (pathname === '/api/tasks/checkpoint' && req.method === 'POST') {
+                if (!secondBrainLifecycleManager) return sendJson(503, { success: false, error: 'Second Brain not initialized' });
+                const body = await readBody();
+                secondBrainLifecycleManager.checkpointTask(body.task || 'Active Task', body.checkpoint || 'In Progress', body.status || 'In Progress');
+                return sendJson(200, { success: true });
+            }
+
+            if (pathname === '/api/tasks/clear' && req.method === 'POST') {
+                if (!secondBrainLifecycleManager) return sendJson(503, { success: false, error: 'Second Brain not initialized' });
+                secondBrainLifecycleManager.clearActiveTask();
+                return sendJson(200, { success: true });
+            }
+
+            if (pathname === '/api/tasks/active' && req.method === 'GET') {
+                if (!secondBrainLifecycleManager) return sendJson(503, { success: false, error: 'Second Brain not initialized' });
+                const active = secondBrainLifecycleManager.checkInterruptedTask();
+                return sendJson(200, { success: true, activeTask: active });
             }
 
             if (pathname === '/api/memory/search' && req.method === 'POST') {
@@ -1355,109 +1404,6 @@ function startAiControlServer(port = 4892) {
                 });
             }
 
-            // --- Second Brain REST API Endpoints ---
-            if (pathname === '/api/memory/status' && req.method === 'GET') {
-                const anchors = secondBrainMemoryManager ? secondBrainMemoryManager.readAnchorFiles() : {};
-                const skills = secondBrainSkillManager ? secondBrainSkillManager.listSkills() : [];
-                const interruptedTask = secondBrainLifecycleManager ? secondBrainLifecycleManager.checkInterruptedTask() : null;
-                return sendJson(200, {
-                    success: true,
-                    initialized: !!secondBrainMemoryManager,
-                    skillsCount: skills.length,
-                    skills,
-                    interruptedTask,
-                    anchors: {
-                        soul: anchors.soul || '',
-                        user: anchors.user || '',
-                        memory: anchors.memory || '',
-                        heartbeat: anchors.heartbeat || ''
-                    }
-                });
-            }
-
-            if (pathname === '/api/memory/search' && req.method === 'POST') {
-                const body = await readBody();
-                const query = body.query || '';
-                const limit = body.limit || 5;
-                if (!secondBrainMemoryRetriever) {
-                    return sendJson(500, { success: false, error: 'Second Brain retriever not initialized' });
-                }
-                const results = secondBrainMemoryRetriever.searchMemory({ query, limit });
-                return sendJson(200, { success: true, ...results });
-            }
-
-            if (pathname === '/api/memory/raw' && req.method === 'POST') {
-                const body = await readBody();
-                const sessionId = body.session_id || body.sessionId;
-                if (!secondBrainMemoryRetriever) {
-                    return sendJson(500, { success: false, error: 'Second Brain retriever not initialized' });
-                }
-                const rawResult = secondBrainMemoryRetriever.readRawSession(sessionId);
-                return sendJson(rawResult.found ? 200 : 404, { success: rawResult.found, ...rawResult });
-            }
-
-            if (pathname === '/api/skills' && req.method === 'GET') {
-                if (!secondBrainSkillManager) {
-                    return sendJson(500, { success: false, error: 'Second Brain skill manager not initialized' });
-                }
-                const skills = secondBrainSkillManager.listSkills();
-                return sendJson(200, { success: true, count: skills.length, skills });
-            }
-
-            if (pathname === '/api/skills/read' && req.method === 'POST') {
-                const body = await readBody();
-                const name = body.name || '';
-                if (!secondBrainSkillManager) {
-                    return sendJson(500, { success: false, error: 'Second Brain skill manager not initialized' });
-                }
-                const skillData = secondBrainSkillManager.readSkill(name);
-                return sendJson(skillData.found ? 200 : 404, { success: skillData.found, ...skillData });
-            }
-
-            if (pathname === '/api/memory/reflect' && req.method === 'POST') {
-                if (!secondBrainReflectionEngine) {
-                    return sendJson(500, { success: false, error: 'Second Brain reflection engine not initialized' });
-                }
-                const body = await readBody();
-                const reflectionResult = secondBrainReflectionEngine.runMorningReflection({ force: !!body.force });
-                return sendJson(200, { success: true, ...reflectionResult });
-            }
-
-            if (pathname === '/api/memory/session/save' && req.method === 'POST') {
-                const body = await readBody();
-                const { sessionId, transcript, goal, turns, title } = body;
-                if (!secondBrainMemoryManager) {
-                    return sendJson(500, { success: false, error: 'Second Brain memory manager not initialized' });
-                }
-                const sId = sessionId || ('session_' + Date.now());
-                const rawPath = secondBrainMemoryManager.writeRawSession(
-                    sId,
-                    turns || transcript || '',
-                    title || goal || 'Browser Automation Session'
-                );
-                return sendJson(200, { success: true, sessionId: sId, filePath: rawPath });
-            }
-
-            if (pathname === '/api/tasks/active' && req.method === 'GET') {
-                const active = secondBrainLifecycleManager ? secondBrainLifecycleManager.checkInterruptedTask() : null;
-                return sendJson(200, { success: true, activeTask: active });
-            }
-
-            if (pathname === '/api/tasks/checkpoint' && req.method === 'POST') {
-                const body = await readBody();
-                const { task, checkpoint, status } = body;
-                if (secondBrainLifecycleManager) {
-                    secondBrainLifecycleManager.checkpointTask(task, checkpoint, status);
-                }
-                return sendJson(200, { success: true });
-            }
-
-            if (pathname === '/api/tasks/clear' && req.method === 'POST') {
-                if (secondBrainLifecycleManager) {
-                    secondBrainLifecycleManager.clearActiveTask();
-                }
-                return sendJson(200, { success: true });
-            }
 
             if (pathname === '/api/restart' && req.method === 'POST') {
                 sendJson(200, { success: true, message: 'Restarting Nexora Browser...' });
@@ -1485,6 +1431,9 @@ function startAiControlServer(port = 4892) {
 }
 
 app.whenReady().then(() => {
+    components.whenReady([components.WIDEVINE_CDM_ID])
+        .then(() => console.log('[Playback] Widevine ready'))
+        .catch(error => console.warn('[Playback] Widevine unavailable', error.errors || error.message));
     if (process.platform === 'win32') {
         app.setAppUserModelId('com.nexora.browser');
     }
@@ -1753,8 +1702,10 @@ function createHudWindow() {
     }
 
     const { screen } = require('electron');
-    const primaryDisplay = screen.getPrimaryDisplay();
-    const workArea = primaryDisplay.workArea;
+    const targetDisplay = (mainWindow && !mainWindow.isDestroyed())
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const workArea = targetDisplay.workArea;
 
     let hudX, hudY, hudWidth, hudHeight;
     if (mainWindow && !mainWindow.isDestroyed()) {

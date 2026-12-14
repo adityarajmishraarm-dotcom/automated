@@ -34,7 +34,6 @@ const fs = window.require ? window.require('fs') : require('fs');
 const nodeUrl = window.require ? window.require('url') : require('url');
 
 const NEW_TAB_IDENTIFIER = 'antigravity://newtab';
-const CHROME_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 const GUEST_PRELOAD_URL = (() => {
     try {
         const candidates = [
@@ -2045,9 +2044,8 @@ export default function App() {
                                         className="native-webview"
                                         src={tab.initialUrl || tab.url || 'about:blank'}
                                         partition="persist:antigravity"
-                                        useragent={CHROME_USER_AGENT}
                                         preload={GUEST_PRELOAD_URL || undefined}
-                                        webpreferences="contextIsolation=no, nodeIntegration=no, allowRunningInsecureContent=no"
+                                        webpreferences="contextIsolation=yes, nodeIntegration=no, sandbox=yes, allowRunningInsecureContent=no"
                                         style={{
                                             width: '100%',
                                             height: '100%',
